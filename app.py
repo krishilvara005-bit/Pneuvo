@@ -3,12 +3,17 @@ from pathlib import Path
 
 import streamlit as st
 from PIL import Image
-from src.inference import predict_image, generate_gradcam
 
-from src.multi_model_inference import (
-    load_all_models,
-    predict_all,
-    generate_gradcam_all,
+
+# --------------------------------------------------
+# Page configuration (must be first Streamlit command)
+# --------------------------------------------------
+
+st.set_page_config(
+    page_title="Pneuvo | A Clearer View of Lung Health",
+    page_icon="🫁",
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
 
@@ -28,20 +33,6 @@ def image_to_base64(path):
 
 if "entered_app" not in st.session_state:
     st.session_state["entered_app"] = False
-
-@st.cache_resource
-def get_all_models():
-    return load_all_models()
-# --------------------------------------------------
-# Page configuration
-# --------------------------------------------------
-
-st.set_page_config(
-    page_title="Pneuvo | A Clearer View of Lung Health",
-    page_icon="🫁",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
 
 
 
@@ -920,7 +911,6 @@ elif page == "Try Detection":
             st.session_state["detection_filename"] = uploaded_file.name
 
             # Clear results belonging to the previous image
-            st.session_state.pop("detection_result", None)
             st.session_state.pop("multi_model_results", None)
             st.session_state.pop("gradcam_images", None)
             st.session_state.pop("gradcam_image", None)
@@ -960,26 +950,15 @@ elif page == "Try Detection":
                     with st.spinner(
                         "Loading models and analyzing X-ray..."
                     ):
-                        loaded_models = get_all_models()
+                        from src.multi_model_inference import (
+                            predict_and_gradcam_sequential,
+                        )
 
-                        # Predictions from all three models
-                        results = predict_all(image, loaded_models)
-
-                        # Preserve ResNet50's existing Grad-CAM
-                        prediction, probability = predict_image(image)
-
-                        # Generate Grad-CAM overlays for all three models
-                        gradcam_images = generate_gradcam_all(image, loaded_models)
+                        results, gradcam_images = predict_and_gradcam_sequential(image)
 
                         st.session_state["multi_model_results"] = {
                             "filename": filename,
                             "results": results,
-                        }
-
-                        st.session_state["detection_result"] = {
-                            "filename": filename,
-                            "prediction": prediction,
-                            "probability": probability,
                         }
 
                         st.session_state["gradcam_images"] = gradcam_images

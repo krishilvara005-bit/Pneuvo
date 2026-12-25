@@ -1,4 +1,5 @@
 
+import gc
 import os
 import torch
 import torch.nn as nn
@@ -58,11 +59,24 @@ rgb_transform = transforms.Compose([
 ])
 
 
+def _is_lfs_pointer(path):
+    with open(path, "rb") as f:
+        header = f.read(64)
+    return header.startswith(b"version https://git-lfs.github.com/spec/v1")
+
+
 def load_checkpoint(model, filename):
     path = os.path.join(MODEL_DIR, filename)
 
     if not os.path.exists(path):
         raise FileNotFoundError(f"Model file not found: {path}")
+
+    if _is_lfs_pointer(path):
+        raise RuntimeError(
+            f"Model file '{filename}' is a Git LFS pointer, not the real weights. "
+            "On Render, set the Build Command to: "
+            "git lfs install && git lfs pull && pip install -r requirements.txt"
+        )
 
     state = torch.load(path, map_location="cpu", weights_only=True)
     model.load_state_dict(state)
@@ -222,3 +236,66 @@ def generate_gradcam_all(image, loaded_models):
         )
 
     return results
+
+
+def _build_and_load_model(model_name):
+    if model_name == "Baseline CNN":
+        model = load_checkpoint(BaselineCNN(), "baseline_cnn.pth")
+        return model, model.features[6], True
+
+    if model_name == "ResNet50":
+        model = models.resnet50(weights=None)
+        model.fc = nn.Linear(model.fc.in_features, 1)
+        model = load_checkpoint(model, "resnet50_pneumonia.pth")
+        return model, model.layer4[-1].conv3, False
+
+    if model_name == "MobileNetV2":
+        model = models.mobilenet_v2(weights=None)
+        model.classifier[1] = nn.Linear(
+            model.classifier[1].in_features, 1
+        )
+        model = load_checkpoint(model, "mobilenetv2_pneumonia.pth")
+        return model, model.features[-1], False
+
+    raise ValueError(f"Unknown model: {model_name}")
+
+
+def predict_and_gradcam_sequential(image):
+    """
+    Run prediction and Grad-CAM for all three models one at a time,
+    freeing each model before loading the next to minimize peak RAM.
+    """
+    predictions = {}
+    gradcams = {}
+
+    for name in ("Baseline CNN", "ResNet50", "MobileNetV2"):
+        model, target_layer, grayscale = _build_and_load_model(name)
+        try:
+            if grayscale:
+                tensor = baseline_transform(
+                    image.convert("L")
+                ).unsqueeze(0).to(DEVICE)
+            else:
+                tensor = rgb_transform(
+                    image.convert("RGB")
+                ).unsqueeze(0).to(DEVICE)
+
+            with torch.no_grad():
+                prob = torch.sigmoid(model(tensor)).item()
+
+            predictions[name] = {
+                "prediction": "Pneumonia" if prob >= 0.5 else "Normal",
+                "probability": prob,
+            }
+
+            gradcams[name] = generate_gradcam_for_model(
+                image=image,
+                model=model,
+                target_layer=target_layer,
+                grayscale=grayscale,
+            )
+        finally:
+            del model, target_layer
+            gc.collect()
+
+    return predictions, gradcams

@@ -1,3 +1,4 @@
+import os
 import torch
 import torch.nn as nn
 from torchvision import models, transforms
@@ -19,17 +20,6 @@ transform = transforms.Compose([
 ])
 
 
-# Load ResNet50 architecture
-model = models.resnet50(weights=None)
-
-model.fc = nn.Linear(
-    model.fc.in_features,
-    1
-)
-
-
-import os
-
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 model_path = os.path.join(
@@ -38,18 +28,39 @@ model_path = os.path.join(
     "resnet50_pneumonia.pth"
 )
 
-model.load_state_dict(
-    torch.load(
-        model_path,
-        map_location=device
-    )
-)
+_model = None
 
-model = model.to(device)
-model.eval()
+
+def _is_lfs_pointer(path):
+    with open(path, "rb") as f:
+        header = f.read(64)
+    return header.startswith(b"version https://git-lfs.github.com/spec/v1")
+
+
+def get_model():
+    global _model
+    if _model is None:
+        if not os.path.exists(model_path):
+            raise FileNotFoundError(f"Model file not found: {model_path}")
+        if _is_lfs_pointer(model_path):
+            raise RuntimeError(
+                f"Model file '{model_path}' is a Git LFS pointer, not the real weights. "
+                "Run 'git lfs install && git lfs pull' during your build."
+            )
+
+        m = models.resnet50(weights=None)
+        m.fc = nn.Linear(m.fc.in_features, 1)
+        m.load_state_dict(
+            torch.load(model_path, map_location=device, weights_only=True)
+        )
+        _model = m.to(device).eval()
+
+    return _model
 
 
 def predict_image(image_input):
+    model = get_model()
+
     # Accept either an uploaded image or a file path
     if isinstance(image_input, Image.Image):
         image = image_input.convert("RGB")
@@ -86,6 +97,7 @@ def generate_gradcam(image_input):
         original_image: RGB PIL image
         overlay_image: RGB numpy array with heatmap overlay
     """
+    model = get_model()
 
     # 1. Load the image
     if isinstance(image_input, Image.Image):
